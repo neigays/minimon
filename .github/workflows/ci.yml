@@ -49,7 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck deploy/install.sh deploy/test-install.sh scripts/*.sh
+        run: shellcheck deploy/install.sh deploy/test-install.sh deploy/update-server.sh scripts/*.sh
       - name: 安装脚本测试
         run: sh deploy/test-install.sh
       - name: 发版脚本测试

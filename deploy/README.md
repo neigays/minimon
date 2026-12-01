@@ -27,6 +27,16 @@ git pull
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
+也可以用脚本一步完成「备份 → 重建 → 重启 → 清理旧备份」：
+
+```bash
+git pull
+sh deploy/update-server.sh          # 备份放在 ~/minimon-backups，只保留最近 5 份
+KEEP=10 sh deploy/update-server.sh  # 改为保留 10 份；BACKUP_DIR 可改备份目录
+```
+
+备份失败时脚本会直接停下，不会更新容器。
+
 ## systemd 部署 server
 
 1. 把 `minimon-server` 二进制放到 `/usr/local/bin/minimon-server`。
