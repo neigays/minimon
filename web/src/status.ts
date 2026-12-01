@@ -30,3 +30,19 @@ export function offlineFor(lastSeenMs: number, nowMs: number): string {
   if (hours < 24) return `${hours} 小时`
   return `${Math.floor(hours / 24)} 天`
 }
+
+/** 时钟偏差文案：`secs` 为 agent − server（秒），负数表示 agent 慢。只取最大的两级单位。 */
+export function skewText(secs: number): string {
+  const a = Math.abs(Math.trunc(secs))
+  const units: [number, string][] = [[86400, '天'], [3600, '小时'], [60, '分'], [1, '秒']]
+  const parts: string[] = []
+  let rest = a
+  for (const [size, name] of units) {
+    const n = Math.floor(rest / size)
+    rest -= n * size
+    if (n > 0 || (parts.length === 0 && size === 1)) parts.push(`${n} ${name}`)
+    else if (parts.length > 0) break
+    if (parts.length === 2) break
+  }
+  return `时钟${secs < 0 ? '慢' : '快'} ${parts.join(' ')}`
+}

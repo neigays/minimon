@@ -30,3 +30,12 @@ test('offlineFor', () => {
   expect(offlineFor(0, 2 * 86400e3)).toBe('2 天')
   expect(offlineFor(0, 20e3)).toBe('不到 1 分钟')
 })
+
+import { skewText } from './status'
+test('clock skew text', () => {
+  expect(skewText(-229)).toBe('时钟慢 3 分 49 秒')
+  expect(skewText(45)).toBe('时钟快 45 秒')
+  expect(skewText(120)).toBe('时钟快 2 分')
+  expect(skewText(-7500)).toBe('时钟慢 2 小时 5 分')
+  expect(skewText(-90000)).toBe('时钟慢 1 天 1 小时')
+})

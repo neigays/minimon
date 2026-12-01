@@ -5,7 +5,7 @@ import { agentCommand, httpBase, installCommand, wsBase } from '../../agentCmd'
 import ConfirmButton from '../../components/ConfirmButton.vue'
 import StatusPill from '../../components/StatusPill.vue'
 import { useLive, type PublicNode } from '../../live'
-import { statusOf } from '../../status'
+import { skewText, statusOf } from '../../status'
 import { MODE_LABELS, type TrafficMode } from '../../traffic'
 import { billingPatch, blankForm, formFromNode, infoPatch } from '../../nodeForm'
 import Flag from '../../components/Flag.vue'
@@ -13,7 +13,7 @@ import { menuPlacement } from '../../menu'
 import TagList from '../../components/TagList.vue'
 import { previewTags } from '../../tags'
 
-type AdminNode = PublicNode & { hidden: boolean; ip: string | null; note: string; traffic_quota: number | null; traffic_reset_day: number; traffic_mode: TrafficMode; alert_offline: boolean; tags_raw: string; ipv4: string | null; ipv6: string | null }
+type AdminNode = PublicNode & { hidden: boolean; ip: string | null; note: string; traffic_quota: number | null; traffic_reset_day: number; traffic_mode: TrafficMode; alert_offline: boolean; tags_raw: string; ipv4: string | null; ipv6: string | null; agent_version: string | null; agent_outdated: boolean; clock_skew_secs: number | null }
 
 const { nodes: liveNodes, connected } = useLive()
 const list = ref<AdminNode[]>([])
@@ -298,7 +298,11 @@ async function submitForm() {
             <td class="name">{{ n.name }}</td>
             <td class="grp">{{ n.group || '—' }}</td>
             <td class="reg"><template v-if="n.region"><Flag :code="n.region" /> {{ n.region }}</template><template v-else>—</template></td>
-            <td class="st"><StatusPill :status="statusOf(n, connected)" /></td>
+            <td class="st">
+              <StatusPill :status="statusOf(n, connected)" />
+              <div v-if="n.agent_version" class="hint" :class="{ warn: n.agent_outdated }" :title="n.agent_outdated ? 'agent 版本低于 server，重新执行安装命令即可升级' : undefined">v{{ n.agent_version }}<template v-if="n.agent_outdated"> · 可升级</template></div>
+              <div v-if="n.clock_skew_secs != null" class="hint warn" title="该节点的系统时间与 server 不一致；数据已按 server 时间记录，建议在节点上开启时间同步（如 chrony）">{{ skewText(n.clock_skew_secs) }}</div>
+            </td>
             <td class="num ip">
               <div>{{ n.ipv4 || n.ip || '—' }}</div>
               <div v-if="n.ipv6" class="v6">{{ n.ipv6 }}</div>
@@ -374,6 +378,8 @@ async function submitForm() {
 
 <style scoped>
 td.ip .v6 { font-size: 11px; color: var(--muted); }
+td.st .hint { font-size: 11px; color: var(--muted); margin-top: 3px; white-space: nowrap; }
+td.st .hint.warn { color: var(--warn); }
 .more { position: relative; display: inline-block; }
 .more .menu { z-index: 20; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px; display: grid; gap: 2px; min-width: 140px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
 .more .menu .act { text-align: left; }
@@ -428,7 +434,7 @@ td.empty { text-align: center; }
   td { display: block; padding: 0; border: 0; white-space: normal; }
   td.sort { grid-area: sort; }
   td.name { grid-area: name; max-width: none; }
-  td.st { grid-area: st; }
+  td.st { grid-area: st; text-align: right; }
   td.reg { grid-area: reg; }
   td.grp { grid-area: grp; color: var(--muted); }
   td.ip { grid-area: ip; min-width: 0; overflow-wrap: anywhere; }
