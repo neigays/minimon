@@ -43,6 +43,10 @@ pub struct AdminNode {
     pub hostname: Option<String>,
     pub kernel: Option<String>,
     pub agent_version: Option<String>,
+    /// agent 版本低于 server 版本（可升级）；版本未知或无法解析时为 false。
+    pub agent_outdated: bool,
+    /// agent 时钟 − server 时钟（秒）；仅在线且相差达到 [`CLOCK_SKEW_WARN_SECS`] 时给出。
+    pub clock_skew_secs: Option<i64>,
     /// 连接来源地址（反代 / Docker 后可能是内网地址）。
     pub ip: Option<String>,
     /// agent 自查的公网地址。
@@ -180,6 +184,14 @@ fn admin_view(state: &AppState, n: &crate::db::Node, snap: &Snapshot) -> AdminNo
         hostname: info.as_ref().map(|h| h.hostname.clone()),
         kernel: info.as_ref().map(|h| h.kernel.clone()),
         agent_version: info.as_ref().map(|h| h.agent_version.clone()),
+        agent_outdated: info
+            .as_ref()
+            .is_some_and(|h| version_older(&h.agent_version, env!("CARGO_PKG_VERSION"))),
+        clock_skew_secs: state
+            .registry()
+            .skew(n.id)
+            .map(|ms| ms / 1000)
+            .filter(|s| s.abs() >= CLOCK_SKEW_WARN_SECS),
         ip: public_fallback_ip(n.last_ip.as_deref()),
         ipv4: n.ipv4.clone(),
         ipv6: n.ipv6.clone(),
@@ -195,6 +207,27 @@ fn admin_view(state: &AppState, n: &crate::db::Node, snap: &Snapshot) -> AdminNo
             .expire_date
             .as_deref()
             .and_then(|d| crate::period::expire_days(d, &state.timezone(), crate::db::now_ms())),
+    }
+}
+
+/// 时钟偏差达到多少秒才提示（上报在途延迟通常不到 1 秒）。
+pub const CLOCK_SKEW_WARN_SECS: i64 = 30;
+
+/// `a` 是否低于 `b`：按 `主.次.修订` 的数字比较，忽略 `-` / `+` 之后的后缀；任一无法解析时为 false。
+pub(crate) fn version_older(a: &str, b: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        let core = v.trim().trim_start_matches('v');
+        let core = core.split(['-', '+']).next()?;
+        let parts: Option<Vec<u64>> = core.split('.').map(|p| p.parse().ok()).collect();
+        parts.filter(|p| !p.is_empty() && p.len() <= 3)
+    };
+    match (parse(a), parse(b)) {
+        (Some(mut x), Some(mut y)) => {
+            x.resize(3, 0);
+            y.resize(3, 0);
+            x < y
+        }
+        _ => false,
     }
 }
 
@@ -231,7 +264,20 @@ fn public_fallback_ip(ip: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_last_seen, public_fallback_ip};
+    use super::{merge_last_seen, public_fallback_ip, version_older};
+
+    #[test]
+    fn version_older_cases() {
+        assert!(version_older("0.2.1", "0.2.2"));
+        assert!(version_older("0.2.9", "0.10.0"));
+        assert!(version_older("v0.1", "0.1.1"));
+        assert!(!version_older("0.2.2", "0.2.2"));
+        assert!(!version_older("0.3.0", "0.2.9"));
+        assert!(!version_older("9.9.9-secret", "0.2.2"));
+        for bad in ["", "t", "1.x", "1.2.3.4"] {
+            assert!(!version_older(bad, "0.2.2"), "{bad}");
+        }
+    }
 
     #[test]
     fn fallback_ip_hides_private_addresses() {

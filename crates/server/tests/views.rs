@@ -42,6 +42,8 @@ const ADMIN_EXTRA: &[&str] = &[
     "hostname",
     "kernel",
     "agent_version",
+    "agent_outdated",
+    "clock_skew_secs",
     "ip",
     "note",
     "created_ms",
@@ -505,4 +507,32 @@ async fn netinfo_invalid_fields_dropped() {
     let v = wait_nodes(f.port, Some(&cookie), |v| v[0]["latest"].is_object()).await;
     assert!(v[0]["ipv4"].is_null() && v[0]["ipv6"].is_null(), "{v}");
     assert_eq!(v[0]["region"], "");
+}
+
+/// agent 时钟与 server 相差 30 秒以上时，管理员视图给出偏差（agent − server，秒）；访客看不到。
+#[tokio::test]
+async fn clock_skew_shown_to_admin_only() {
+    let (dir, toks) = seed(2, false);
+    let f = boot(dir).await;
+    let mut slow = agent(f.port, &toks[0].1).await;
+    let mut good = agent(f.port, &toks[1].1).await;
+    send_report(&mut slow, report(now_ms() - 120_000, 1.0)).await;
+    send_report(&mut good, report(now_ms() - 3_000, 1.0)).await;
+    let cookie = login(f.port).await;
+    let v = wait_nodes(f.port, Some(&cookie), |v| {
+        v[0]["clock_skew_secs"].is_i64() && v[1]["latest"].is_object()
+    })
+    .await;
+    let skew = v[0]["clock_skew_secs"].as_i64().unwrap();
+    assert!((-125..=-115).contains(&skew), "{skew}");
+    assert!(v[1]["clock_skew_secs"].is_null(), "{v}");
+    assert_eq!(v[0]["agent_outdated"], false);
+    let (_, body) = nodes(f.port, None).await;
+    assert!(
+        !body.contains("clock_skew") && !body.contains("agent_outdated"),
+        "{body}"
+    );
+    // 断开后不再显示偏差
+    drop(slow);
+    wait_nodes(f.port, Some(&cookie), |v| v[0]["clock_skew_secs"].is_null()).await;
 }

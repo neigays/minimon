@@ -255,6 +255,7 @@ async fn run(
     let seed = state.last_known().get(&node_id).map(|r| r.ts_ms);
     let mut norm = TsNormalizer::new(seed, now_ms());
     let mut probe_norm = TsNormalizer::new(None, now_ms());
+    let mut last_skew: Option<i64> = None;
     loop {
         tokio::select! {
             _ = async { let _ = shutdown.wait_for(|v| *v).await; } => {
@@ -295,7 +296,14 @@ async fn run(
                 match msg {
                     Message::Text(t) => match serde_json::from_str::<AgentMsg>(&t) {
                         Ok(AgentMsg::Report(mut report)) => {
-                            let (ts, replaced) = norm.apply(report.ts_ms, now_ms());
+                            let now = now_ms();
+                            // 偏差变化超过 2 秒才更新（避免每条上报都抢写锁）。
+                            let skew = report.ts_ms.saturating_sub(now);
+                            if last_skew.is_none_or(|p: i64| p.abs_diff(skew) > 2_000) {
+                                last_skew = Some(skew);
+                                state.registry().set_skew(node_id, conn_id, skew);
+                            }
+                            let (ts, replaced) = norm.apply(report.ts_ms, now);
                             if replaced {
                                 if !skew_warned && report.ts_ms.abs_diff(ts) > 10_000 {
                                     skew_warned = true;

@@ -257,6 +257,8 @@ struct Session {
     conn_id: u64,
     latest: Option<Report>,
     info: Hello,
+    /// 最近一次上报的 agent 时间 − server 接收时间（毫秒）。
+    skew_ms: Option<i64>,
     kick: oneshot::Sender<ErrorCode>,
     /// 探测任务脏标记：代数递增即通知会话按当前缓存重发（只保留最新，不排队）。
     dirty: watch::Sender<u64>,
@@ -325,6 +327,7 @@ impl Registry {
             conn_id,
             latest: None,
             info,
+            skew_ms: None,
             kick,
             dirty,
         };
@@ -402,6 +405,20 @@ impl Registry {
             }
             _ => false,
         }
+    }
+
+    /// 记录该会话的时钟偏差（agent − server，毫秒）；会话已被替换时忽略。
+    pub fn set_skew(&self, node_id: i64, conn_id: u64, skew_ms: i64) {
+        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = map.get_mut(&node_id).filter(|s| s.conn_id == conn_id) {
+            s.skew_ms = Some(skew_ms);
+        }
+    }
+
+    /// 在线节点的时钟偏差（毫秒）；离线或尚未上报时为 None。
+    pub fn skew(&self, node_id: i64) -> Option<i64> {
+        let map = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        map.get(&node_id).and_then(|s| s.skew_ms)
     }
 
     /// 仅当该连接仍是节点的当前会话时，在持有会话锁期间执行 `f`；否则返回 None。
