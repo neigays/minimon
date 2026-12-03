@@ -30,13 +30,23 @@ BACKUP_DIR="$B" KEEP=2 sh "$UP" prune >/dev/null 2>&1
 names() { find "$B" -type f -exec basename {} \; | sort | tr '\n' ' '; }
 count() { find "$B" -type f | wc -l | tr -d ' '; }
 LEFT=$(names)
-if [ "$LEFT" = "minimon-data-20260103-000000.tar.gz minimon-data-20260104-000000.tar.gz minimon-data-manual.tar.gz notes.txt " ]; then ok "update-server prune 保留最近 2 份"; else bad "update-server prune 保留最近 2 份（剩余：$LEFT）"; fi
+if [ "$LEFT" = "minimon-data-20260103-000000.tar.gz minimon-data-20260104-000000.tar.gz minimon-data-manual.tar.gz notes.txt " ]; then ok "update-server prune 保留最近 2 份"; else bad "update-server prune 保留最近 2 份（剩余：${LEFT}）"; fi
 BACKUP_DIR="$B" KEEP=5 sh "$UP" prune >/dev/null 2>&1
 if [ "$(count)" = 4 ]; then ok "update-server prune 不足 KEEP 份时不删"; else bad "update-server prune 不足 KEEP 份时不删"; fi
 for k in 0 abc; do
     if BACKUP_DIR="$B" KEEP="$k" sh "$UP" prune >/dev/null 2>&1; then bad "update-server 拒绝 KEEP=$k"; else ok "update-server 拒绝 KEEP=$k"; fi
 done
 if [ "$(count)" = 4 ]; then ok "update-server 非法 KEEP 不删文件"; else bad "update-server 非法 KEEP 不删文件"; fi
+MSG=$(BACKUP_DIR="$B" KEEP=abc sh "$UP" prune 2>&1 || true)
+case "$MSG" in
+    *"当前：abc"*) ok "update-server 报错信息带出 KEEP 的值" ;;
+    *) bad "update-server 报错信息带出 KEEP 的值（实际：${MSG}）" ;;
+esac
+
+# 变量后紧跟中文等非 ASCII 字符时必须写成 ${VAR}：部分 sh（如 macOS 的 bash 3.2）会把后面的字节并进变量名
+HITS=$(LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z_0-9]*[^ -~]' "$DIR"/../deploy/*.sh "$DIR"/../deploy/*.openrc "$DIR"/*.sh || true)
+if [ -z "$HITS" ]; then ok "脚本里没有紧跟非 ASCII 字符的裸变量"; else bad "脚本里有紧跟非 ASCII 字符的裸变量：
+$HITS"; fi
 if BACKUP_DIR="$TMP/none" sh "$UP" prune >/dev/null 2>&1; then ok "update-server prune 目录不存在"; else bad "update-server prune 目录不存在"; fi
 
 exit "$FAIL"

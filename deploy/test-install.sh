@@ -100,7 +100,7 @@ UNAME_S=Linux
 UNAME_M=x86_64
 INIT=
 
-# 以测试开关运行 install.sh；输出写入 $OUT，返回 install.sh 的退出码。
+# 以测试开关运行 install.sh；输出写入 ${OUT}，返回 install.sh 的退出码。
 run_install() {
     env MINIMON_INSTALL_ROOT="$ROOT" \
         MINIMON_SKIP_SERVICE=1 \
