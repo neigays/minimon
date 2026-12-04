@@ -357,3 +357,52 @@ async fn new_node_has_traffic_immediately() {
     assert!(n["traffic"].is_object(), "{n}");
     assert_eq!(n["traffic"]["used"], 0);
 }
+
+#[tokio::test]
+async fn period_history_is_admin_only_and_ends_with_current() {
+    let (f, id) = boot().await;
+    let url = format!("/api/admin/nodes/{id}/traffic/periods");
+    let (code, _, _) = http(f.port, "GET", &url, None, None).await;
+    assert_eq!(code, 401);
+    let c = login(f.port).await;
+    let (code, _, _) = http(
+        f.port,
+        "GET",
+        "/api/admin/nodes/999999/traffic/periods",
+        Some(&c),
+        None,
+    )
+    .await;
+    assert_eq!(code, 404);
+
+    // 手工存档一个上期，接口应返回「上期 + 进行中的本期」
+    let tz = parse_tz("Asia/Shanghai").unwrap();
+    let (start, _) = period_bounds(1, &tz, now_ms());
+    let (prev_start, prev_end) = period_bounds(1, &tz, start - 1);
+    assert_eq!(prev_end, start);
+    Db::open(&f.db_path)
+        .unwrap()
+        .insert_traffic_period(
+            id,
+            &minimon_server::db::PeriodRow {
+                start_ms: prev_start,
+                end_ms: prev_end,
+                rx: 700,
+                tx: 300,
+            },
+        )
+        .unwrap();
+    wait_traffic(f.port, &c, |t| t.is_object()).await;
+    let (code, _, b) = http(f.port, "GET", &url, Some(&c), None).await;
+    assert_eq!(code, 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    let p = v["periods"].as_array().unwrap();
+    assert_eq!(p.len(), 2, "{b}");
+    assert_eq!(p[0]["current"], false);
+    assert_eq!(p[0]["rx"], 700);
+    assert_eq!(p[0]["used"], 1000, "默认口径为双向合计：{b}");
+    assert_eq!(p[0]["start_date"].as_str().unwrap().len(), 10);
+    assert_eq!(p[1]["current"], true);
+    assert_eq!(p[1]["start_ms"], start);
+    f.stop().await;
+}

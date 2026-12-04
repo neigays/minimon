@@ -20,6 +20,7 @@ pub use aggregate::ROLLUP_LAG_MS;
 pub use nodes::{Node, NodePatch, TrafficMode};
 pub use probe::{NewProbeTask, ProbeTaskPatch, ProbeTaskRow};
 pub use probe_rollup::{ProbeGranularity, ProbeSeries};
+pub use traffic::PeriodRow;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -69,6 +70,7 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         M::up(include_str!("migrations/0005_m4a.sql")),
         M::up(include_str!("migrations/0006_node_tags.sql")),
         M::up(include_str!("migrations/0007_node_netinfo.sql")),
+        M::up(include_str!("migrations/0008_traffic_periods.sql")),
     ]);
     migrations.to_latest(conn)?;
     Ok(())

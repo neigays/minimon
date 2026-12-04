@@ -276,6 +276,7 @@ impl Db {
             for t in ["alert_state", "alert_marks", "alert_rule_nodes"] {
                 tx.execute(&format!("DELETE FROM {t} WHERE node_id = ?1"), [id])?;
             }
+            tx.execute("DELETE FROM traffic_periods WHERE node_id = ?1", [id])?;
             let n = tx.execute("DELETE FROM nodes WHERE id = ?1", [id])?;
             tx.commit()?;
             Ok(n > 0)

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bytesToQuotaInput, expireLevel, expireText, formatDecBytes, formatPeriodDay, gbToBytes, quotaPct, trafficBar } from './traffic'
+import { bytesToQuotaInput, expireLevel, expireText, formatDecBytes, formatPeriodDay, gbToBytes, periodBars, quotaPct, trafficBar } from './traffic'
 
 test('decimal traffic', () => {
   expect(formatDecBytes(126_400_000_000)).toBe('126.4G')
@@ -49,4 +49,28 @@ test('trafficBar: visible minimum and <1% label', () => {
   expect(tiny.width).toContain('2px')
   expect(trafficBar(5e11, 1e12)).toEqual({ width: '50.0%', label: '50%' })
   expect(trafficBar(2e12, 1e12).label).toBe('100%')
+})
+
+const p = (start_date: string, used: number, current = false) => ({ start_ms: Date.parse(start_date), end_ms: 0, start_date, rx: used, tx: 0, used, current })
+test('periodBars：按最大用量定纵轴，无额度时没有额度线', () => {
+  const { bars, quotaAt } = periodBars([p('2026-10-05', 50e9), p('2026-11-05', 100e9), p('2026-12-05', 0, true)], null)
+  expect(quotaAt).toBeNull()
+  expect(bars.map((b) => b.height)).toEqual([50, 100, 0])
+  expect(bars.map((b) => b.label)).toEqual(['10/5', '11/5', '12/5'])
+  expect(bars[1].value).toBe('100G')
+  expect(bars[2].current).toBe(true)
+  expect(bars.some((b) => b.over)).toBe(false)
+})
+test('periodBars：额度高于用量时按额度定纵轴；超额标记；极小用量仍可见', () => {
+  const a = periodBars([p('2026-11-01', 250e9), p('2026-12-01', 1)], 1e12)
+  expect(a.quotaAt).toBe(100)
+  expect(a.bars[0].height).toBe(25)
+  expect(a.bars[1].height).toBe(1)
+  const b = periodBars([p('2026-11-01', 2e12)], 1e12)
+  expect(b.quotaAt).toBe(50)
+  expect(b.bars[0].over).toBe(true)
+})
+test('periodBars：空列表与全零不除零', () => {
+  expect(periodBars([], null).bars).toEqual([])
+  expect(periodBars([p('2026-11-01', 0)], 0).bars[0].height).toBe(0)
 })

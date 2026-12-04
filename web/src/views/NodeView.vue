@@ -9,8 +9,11 @@ import { statusOf } from '../status'
 import { buildProbeCharts, fetchProbeHistory, type ProbeHistory } from '../probe'
 import TagList from '../components/TagList.vue'
 import Flag from '../components/Flag.vue'
+import TrafficHistory from '../components/TrafficHistory.vue'
+import { useAuth } from '../auth'
 
 const route = useRoute()
+const { user } = useAuth()
 const { nodes, connected, loaded } = useLive()
 
 const id = computed(() => String(route.params.id))
@@ -131,6 +134,7 @@ const status = computed(() => (node.value ? statusOf(node.value, connected.value
           <HistoryChart v-for="c in built.charts" :key="c.key" :title="c.title" :series="c.series" :ts="built.ts" :unit="c.unit" :max="c.max" />
         </template>
       </div>
+      <TrafficHistory v-if="user && node" :node-id="id" />
     </template>
   </section>
 </template>

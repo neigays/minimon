@@ -25,6 +25,61 @@ impl Db {
     }
 }
 
+/// 一个已结束账期的存档。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodRow {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub rx: i64,
+    pub tx: i64,
+}
+
+impl Db {
+    /// 每个节点已存档账期的最晚结束时间。
+    pub fn traffic_period_ends(&self) -> Result<std::collections::HashMap<i64, i64>, DbError> {
+        self.read(|c| {
+            let mut stmt =
+                c.prepare("SELECT node_id, max(end_ms) FROM traffic_periods GROUP BY node_id")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// 存档一个账期；与该节点已有存档时间重叠时不写（重置日改动后不产生重叠记录）。返回是否写入。
+    pub fn insert_traffic_period(&self, node_id: i64, p: &PeriodRow) -> Result<bool, DbError> {
+        self.write(|c| {
+            let n = c.execute(
+                "INSERT INTO traffic_periods (node_id, start_ms, end_ms, rx, tx) \
+                 SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM traffic_periods \
+                   WHERE node_id = ?1 AND start_ms < ?3 AND end_ms > ?2)",
+                params![node_id, p.start_ms, p.end_ms, p.rx, p.tx],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
+    /// 节点最近 `limit` 个已存档账期，按时间升序。
+    pub fn traffic_periods(&self, node_id: i64, limit: usize) -> Result<Vec<PeriodRow>, DbError> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT start_ms, end_ms, rx, tx FROM traffic_periods \
+                 WHERE node_id = ?1 ORDER BY start_ms DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![node_id, limit as i64], |r| {
+                Ok(PeriodRow {
+                    start_ms: r.get(0)?,
+                    end_ms: r.get(1)?,
+                    rx: r.get(2)?,
+                    tx: r.get(3)?,
+                })
+            })?;
+            let mut v = rows.collect::<Result<Vec<_>, _>>()?;
+            v.reverse();
+            Ok(v)
+        })
+    }
+}
+
 fn traffic_in(
     c: &rusqlite::Connection,
     node_id: i64,
@@ -204,6 +259,30 @@ mod tests {
                 "start={start}"
             );
         }
+    }
+
+    #[test]
+    fn period_archive_rejects_overlap_and_lists_ascending() {
+        let db = Db::open_in_memory().expect("db");
+        let n = db.add_node("t").expect("node").0.id;
+        let p = |s, e, rx| PeriodRow {
+            start_ms: s,
+            end_ms: e,
+            rx,
+            tx: 1,
+        };
+        assert!(db.insert_traffic_period(n, &p(100, 200, 5)).unwrap());
+        assert!(db.insert_traffic_period(n, &p(200, 300, 6)).unwrap());
+        assert!(db.insert_traffic_period(n, &p(0, 100, 4)).unwrap());
+        // 重叠（含完全相同）不写
+        assert!(!db.insert_traffic_period(n, &p(100, 200, 9)).unwrap());
+        assert!(!db.insert_traffic_period(n, &p(150, 250, 9)).unwrap());
+        assert!(!db.insert_traffic_period(n, &p(50, 350, 9)).unwrap());
+        assert_eq!(db.traffic_period_ends().unwrap().get(&n), Some(&300));
+        let last2 = db.traffic_periods(n, 2).unwrap();
+        assert_eq!(last2, vec![p(100, 200, 5), p(200, 300, 6)]);
+        assert!(db.delete_node(n).unwrap());
+        assert!(db.traffic_periods(n, 10).unwrap().is_empty());
     }
 
     #[test]

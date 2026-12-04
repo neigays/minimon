@@ -77,6 +77,10 @@ pub(crate) fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) -> Joi
                 _ = shutdown.wait_for(|v| *v) => return,
             }
             tokio::select! {
+                _ = state.archive_traffic() => {}
+                _ = shutdown.wait_for(|v| *v) => return,
+            }
+            tokio::select! {
                 _ = tokio::time::sleep(INTERVAL) => {}
                 _ = shutdown.wait_for(|v| *v) => return,
             }

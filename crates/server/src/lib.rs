@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .merge(probe_api::routes())
         .merge(alert_api::routes())
         .merge(backup_api::routes())
+        .merge(traffic::routes())
         .fallback(web::fallback)
         .layer(axum::middleware::from_fn(auth::require_json))
         .with_state(state)

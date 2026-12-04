@@ -84,3 +84,47 @@ export function formatPeriodDay(ms: number, timeZone: string | null): string {
   for (const p of f.formatToParts(new Date(ms))) m[p.type] = p.value
   return `${m.month}/${m.day} ${m.hour}:${m.minute}`
 }
+
+export interface TrafficPeriod {
+  start_ms: number
+  end_ms: number
+  /** 账期起始日（服务器时区的本地日期 YYYY-MM-DD）。 */
+  start_date: string
+  rx: number
+  tx: number
+  used: number
+  current: boolean
+}
+
+export interface PeriodBar {
+  key: number
+  /** 柱高占比 0–100；用量 > 0 时至少 1。 */
+  height: number
+  /** 账期起始日 `M/D`。 */
+  label: string
+  value: string
+  over: boolean
+  current: boolean
+  title: string
+}
+
+/** 账期柱状图：纵轴上限取最大用量与额度中较大者；`quotaAt` 为额度线高度占比（无额度为 null）。 */
+export function periodBars(periods: TrafficPeriod[], quota: number | null): { bars: PeriodBar[]; quotaAt: number | null } {
+  const q = quota && quota > 0 ? quota : null
+  const top = Math.max(q ?? 0, ...periods.map((p) => p.used), 1)
+  const bars = periods.map((p) => {
+    const [, m, d] = p.start_date.split('-').map(Number)
+    const label = m && d ? `${m}/${d}` : ''
+    const value = formatDecBytes(p.used)
+    return {
+      key: p.start_ms,
+      height: p.used > 0 ? Math.max(1, (p.used / top) * 100) : 0,
+      label,
+      value,
+      over: q !== null && p.used > q,
+      current: p.current,
+      title: `${label} 起${p.current ? '（本期，进行中）' : ''}：${value}（下行 ${formatDecBytes(p.rx)}，上行 ${formatDecBytes(p.tx)}）`,
+    }
+  })
+  return { bars, quotaAt: q === null ? null : (q / top) * 100 }
+}
