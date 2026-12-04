@@ -935,6 +935,7 @@ dependencies = [
  "argon2",
  "axum",
  "clap",
+ "futures-core",
  "futures-util",
  "jiff",
  "minimon-agent",

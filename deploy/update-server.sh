@@ -45,7 +45,7 @@ backup() {
     mkdir -p "$BACKUP_DIR"
     name="minimon-data-$(date +%Y%m%d-%H%M%S).tar.gz"
     docker run --rm -v "$volume":/data:ro -v "$BACKUP_DIR":/backup alpine \
-        tar czf "/backup/$name" -C /data . || die "备份失败，未更新"
+        tar czf "/backup/$name" -C /data --exclude ./backups . || die "备份失败，未更新"
     [ -s "$BACKUP_DIR/$name" ] || die "备份文件为空，未更新"
     echo "已备份到 $BACKUP_DIR/$name"
 }

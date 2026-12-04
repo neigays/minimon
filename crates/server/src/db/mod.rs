@@ -45,6 +45,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 pub struct Db {
     write: Mutex<Connection>,
     read: Mutex<Connection>,
+    /// 库文件路径；内存库为 None。
+    path: Option<std::path::PathBuf>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -85,6 +87,7 @@ impl Db {
         Ok(Db {
             write: Mutex::new(write),
             read: Mutex::new(read),
+            path: Some(path.to_path_buf()),
         })
     }
 
@@ -109,7 +112,32 @@ impl Db {
         Ok(Db {
             write: Mutex::new(write),
             read: Mutex::new(read),
+            path: None,
         })
+    }
+
+    /// 库文件路径；内存库为 None。
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// 把当前数据库完整导出到 `dest`（一致性快照，已压实；`dest` 不得已存在）。
+    /// 文件库用独立连接，不占用读写连接。
+    pub fn snapshot_to(&self, dest: &Path) -> Result<(), DbError> {
+        let dest = dest
+            .to_str()
+            .ok_or_else(|| DbError::Other("备份路径不是合法 UTF-8".into()))?;
+        match &self.path {
+            Some(p) => {
+                let conn = Connection::open(p)?;
+                conn.busy_timeout(BUSY_TIMEOUT)?;
+                conn.execute("VACUUM INTO ?1", [dest])?;
+            }
+            None => {
+                lock(&self.write)?.execute("VACUUM INTO ?1", [dest])?;
+            }
+        }
+        Ok(())
     }
 
     /// 所有写入的唯一入口（批量写入在闭包内自行开事务）。

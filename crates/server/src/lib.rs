@@ -3,6 +3,8 @@ pub mod alert;
 mod alert_api;
 mod auth;
 mod auth_api;
+pub mod backup;
+mod backup_api;
 pub mod clock;
 pub mod config;
 pub mod db;
@@ -52,6 +54,7 @@ pub fn router(state: AppState) -> Router {
         .merge(admin::routes())
         .merge(probe_api::routes())
         .merge(alert_api::routes())
+        .merge(backup_api::routes())
         .fallback(web::fallback)
         .layer(axum::middleware::from_fn(auth::require_json))
         .with_state(state)
@@ -109,6 +112,8 @@ pub async fn serve_on(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let rollup = rollup::spawn(state.clone(), state.shutdown_rx());
+    // 自动备份任务只在等待与阻塞线程里工作，停机时随运行时结束，不必等待。
+    drop(backup::spawn(state.db.clone(), state.shutdown_rx()));
     let (queue, notify) = notify::NotifyQueue::spawn(
         state.db.clone(),
         state.shutdown_rx(),

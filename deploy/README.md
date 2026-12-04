@@ -37,6 +37,15 @@ KEEP=10 sh deploy/update-server.sh  # 改为保留 10 份；BACKUP_DIR 可改备
 
 备份失败时脚本会直接停下，不会更新容器。
 
+### 自动备份
+
+server 每天自动把数据库导出一份到数据目录的 `backups/`（文件名 `minimon-<UTC 年月日-时分秒>.db`），只保留最近 7 份；后台 → 系统设置 可以「立即备份」和下载。
+
+- 快照与数据在同一个卷里，防的是误操作和数据库损坏；防磁盘或卷丢失请把快照下载到别处。
+- 快照是完整数据库，包含通知密钥、节点凭据哈希和管理员密码哈希，请妥善保管。
+- 恢复：停掉 server，用某份快照覆盖数据目录里的 `minimon.db`（同时删掉 `minimon.db-wal`、`minimon.db-shm`），再启动。
+- `update-server.sh` 更新前打的卷备份不包含 `backups/` 目录。
+
 ## systemd 部署 server
 
 1. 把 `minimon-server` 二进制放到 `/usr/local/bin/minimon-server`。

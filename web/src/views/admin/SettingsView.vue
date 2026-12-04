@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api, ApiError } from '../../api'
 import { useAuth } from '../../auth'
+import { formatBytes } from '../../format'
 
 const auth = useAuth()
 const requireLogin = ref(false)
@@ -61,6 +62,40 @@ async function saveTz() {
     tzBusy.value = false
   }
 }
+
+// ---------- 数据库备份 ----------
+type Backup = { name: string; size: number; created_ms: number }
+const backups = ref<Backup[]>([])
+const keep = ref(7)
+const bkLoaded = ref(false)
+const bkErr = ref('')
+const bkOk = ref(false)
+const bkBusy = ref(false)
+async function loadBackups() {
+  const r = await api<{ keep: number; backups: Backup[] }>('GET', '/api/admin/backups')
+  backups.value = r.backups
+  keep.value = r.keep
+  bkLoaded.value = true
+}
+onMounted(() => {
+  loadBackups().catch((e) => (bkErr.value = e instanceof ApiError ? e.message : '读取备份列表失败'))
+})
+async function backupNow() {
+  if (bkBusy.value) return
+  bkBusy.value = true
+  bkErr.value = ''
+  bkOk.value = false
+  try {
+    await api('POST', '/api/admin/backups', {})
+    await loadBackups()
+    bkOk.value = true
+  } catch (e) {
+    bkErr.value = e instanceof ApiError ? e.message : '备份失败，请重试'
+  } finally {
+    bkBusy.value = false
+  }
+}
+const timeText = (ms: number) => new Date(ms).toLocaleString('zh-CN', { hour12: false })
 
 const oldPw = ref('')
 const newPw = ref('')
@@ -131,6 +166,26 @@ async function submitPw() {
       <div><button class="btn" type="submit" :disabled="pwBusy">{{ pwBusy ? '提交中…' : '修改密码' }}</button></div>
     </form>
     </div>
+
+    <div class="card bk">
+      <div class="row">
+        <div class="grow">
+          <div class="title">数据库备份</div>
+          <div class="muted small">每天自动备份一次，只保留最近 {{ keep }} 份，存放在数据目录的 backups 文件夹。备份和数据在同一块磁盘上，重要时请下载到别处保存。备份文件包含通知密钥和节点凭据，请妥善保管。</div>
+        </div>
+        <button type="button" class="btn" :disabled="bkBusy || !bkLoaded" @click="backupNow">{{ bkBusy ? '备份中…' : '立即备份' }}</button>
+      </div>
+      <div v-if="bkErr" class="err" role="alert">{{ bkErr }}</div>
+      <div v-if="bkOk" class="ok" role="status">备份完成</div>
+      <ul v-if="backups.length" class="bk-list">
+        <li v-for="b in backups" :key="b.name">
+          <span class="bk-time">{{ timeText(b.created_ms) }}</span>
+          <span class="muted small">{{ formatBytes(b.size) }}</span>
+          <a class="icon-btn" :href="`/api/admin/backups/${b.name}`" :download="b.name">下载</a>
+        </li>
+      </ul>
+      <div v-else-if="bkLoaded" class="muted small">还没有备份。server 启动约 1 分钟后会自动做第一份。</div>
+    </div>
   </section>
 </template>
 
@@ -145,6 +200,11 @@ async function submitPw() {
 .card select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; }
 .card select:focus { border-color: var(--accent-text); outline: none; }
 .ok { color: var(--ok); font-size: 13px; }
+.bk { margin-top: 16px; margin-bottom: 0; }
+.bk-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.bk-list li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.bk-time { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) { .bk .row { flex-direction: column; align-items: stretch; } }
 .switch { flex: none; width: 32px; height: 18px; border-radius: 999px; background: var(--line); border: 0; position: relative; cursor: pointer; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--fg); transition: left 0.15s; }
 .switch[aria-checked="true"] { background: var(--ok); }
