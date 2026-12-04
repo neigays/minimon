@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, ApiError } from '../../api'
 import { formatEventTime, ruleSummary, type ActiveAlert, type AlertRule, type AlertSettings } from '../../alert'
+import NotifyChannels from '../../components/NotifyChannels.vue'
 import AlertHistory from '../../components/AlertHistory.vue'
 import AlertRuleDialog from '../../components/AlertRuleDialog.vue'
 import ConfirmButton from '../../components/ConfirmButton.vue'
@@ -250,6 +251,7 @@ async function sendTest() {
       <div v-if="tagsErr" class="err" role="alert">{{ tagsErr }}</div>
       <div v-if="tagsMsg" class="ok" role="status">{{ tagsMsg }}</div>
     </div>
+    <NotifyChannels @tested="history?.reload()" />
 
     <h3 class="sec-title">告警历史</h3>
     <AlertHistory ref="history" :tz="tz" />

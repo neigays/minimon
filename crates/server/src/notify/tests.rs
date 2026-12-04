@@ -252,15 +252,19 @@ async fn stored_key_with_suffix_still_sends() {
     db.set_sendkey(Some("sctp1tAbc.send")).unwrap();
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let s2 = seen.clone();
-    let make: MakeNotifier = Arc::new(move |k| {
-        s2.lock().unwrap().push(k.to_string());
+    let make: MakeNotifier = Arc::new(move |t| {
+        if let Target::ServerChan(k) = t {
+            s2.lock().unwrap().push(k.to_string());
+        }
         Ok(Box::new(Counting {
             calls: Arc::new(AtomicUsize::new(0)),
             titles: Arc::new(Mutex::new(Vec::new())),
             ok: true,
         }) as Box<dyn Notifier>)
     });
-    send_test(&db, &make).await.unwrap();
+    send_test(&db, &make, ChannelKind::ServerChan)
+        .await
+        .unwrap();
     assert_eq!(*seen.lock().unwrap(), vec!["sctp1tAbc".to_string()]);
 }
 
@@ -428,4 +432,322 @@ async fn queue_exits_on_shutdown_dropping_pending() {
         .unwrap();
     let evs = db.list_alert_events(None, 10).unwrap();
     assert_eq!(evs[0].sent, SendStatus::Pending);
+}
+
+// ---------------------------------------------------------------- Webhook / Telegram / Bark
+
+fn json_body(req: &str) -> serde_json::Value {
+    serde_json::from_str(req.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap()
+}
+
+/// mock 的地址形如 `http://127.0.0.1:port/send/sctp1tkey.send`，取出 `http://127.0.0.1:port`。
+fn origin(url: &str) -> String {
+    url.split("/send/").next().unwrap().to_string()
+}
+
+const TG_TOKEN: &str = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+#[test]
+fn channel_input_validation() {
+    assert_eq!(
+        normalize_webhook_url(" https://example.com/hook?k=v ").as_deref(),
+        Some("https://example.com/hook?k=v")
+    );
+    for bad in [
+        "",
+        "example.com/hook",
+        "ftp://example.com/x",
+        "https://",
+        "javascript:alert(1)",
+    ] {
+        assert_eq!(normalize_webhook_url(bad), None, "{bad}");
+    }
+    assert_eq!(
+        normalize_webhook_url(&format!("https://e.com/{}", "a".repeat(2000))),
+        None
+    );
+
+    // Bark：App 里复制的地址带示例正文，只保留到 Key
+    assert_eq!(
+        normalize_bark_url("https://api.day.app/AbC123xyz/这里改成你自己的推送内容").as_deref(),
+        Some("https://api.day.app/AbC123xyz")
+    );
+    assert_eq!(
+        normalize_bark_url("http://10.0.0.2:8080/Key9/").as_deref(),
+        Some("http://10.0.0.2:8080/Key9")
+    );
+    for bad in [
+        "https://api.day.app",
+        "https://api.day.app/",
+        "https://api.day.app/push",
+        "api.day.app/Key",
+        "https://api.day.app/a-b",
+    ] {
+        assert_eq!(normalize_bark_url(bad), None, "{bad}");
+    }
+
+    assert!(valid_telegram_token(TG_TOKEN));
+    for bad in [
+        "",
+        "123456",
+        "abc:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "123456:short",
+        "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/AAAA",
+    ] {
+        assert!(!valid_telegram_token(bad), "{bad}");
+    }
+    for ok in ["123456789", "-1001234567890", "@my_channel"] {
+        assert!(valid_telegram_chat(ok), "{ok}");
+    }
+    for bad in ["", "-", "@ab", "12a", "@bad-name", "1 2"] {
+        assert!(!valid_telegram_chat(bad), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn webhook_posts_json_with_bot_compatible_fields() {
+    let (url, mut rx) = mock(r#"{"errcode":0,"errmsg":"ok"}"#).await;
+    let hook = Webhook::new(&format!("{}/hook/secret-path", origin(&url))).unwrap();
+    hook.send("标题", "正文", "生产|离线").await.unwrap();
+    let req = rx.recv().await.unwrap();
+    assert!(req.starts_with("POST /hook/secret-path "), "{req}");
+    assert!(
+        req.to_ascii_lowercase()
+            .contains("content-type: application/json")
+    );
+    let v = json_body(&req);
+    assert_eq!(v["title"], "标题");
+    assert_eq!(v["body"], "正文");
+    assert_eq!(v["tags"], serde_json::json!(["生产", "离线"]));
+    // 企业微信 / 钉钉与飞书机器人各自识别的字段
+    assert_eq!(v["msgtype"], "text");
+    assert_eq!(v["text"]["content"], "标题\n\n正文");
+    assert_eq!(v["msg_type"], "text");
+    assert_eq!(v["content"]["text"], "标题\n\n正文");
+}
+
+#[tokio::test]
+async fn webhook_success_and_failure_rules() {
+    // 非 JSON 的 2xx、没有状态码字段的 JSON、code 200 都算成功
+    for body in [
+        "ok",
+        r#"{"result":"queued"}"#,
+        r#"{"code":200}"#,
+        r#"{"StatusCode":0}"#,
+    ] {
+        let (url, _rx) = mock(body).await;
+        Webhook::new(&url)
+            .unwrap()
+            .send("t", "b", "")
+            .await
+            .unwrap();
+    }
+    // 机器人返回 200 但带错误码
+    let (url, _rx) = mock(r#"{"errcode":93000,"errmsg":"invalid webhook url"}"#).await;
+    match Webhook::new(&url).unwrap().send("t", "b", "").await {
+        Err(NotifyError::Api {
+            code: 93000,
+            message,
+        }) => assert_eq!(message, "invalid webhook url"),
+        other => panic!("{other:?}"),
+    }
+    // 非 2xx：报状态码，回显里不带出地址
+    let (url, _rx) = mock_with("403 Forbidden", "text/plain", "denied").await;
+    let e = Webhook::new(&url)
+        .unwrap()
+        .send("t", "b", "")
+        .await
+        .unwrap_err();
+    assert_eq!(e.to_string(), "推送服务返回 HTTP 403：denied");
+}
+
+#[tokio::test]
+async fn webhook_errors_never_contain_the_url() {
+    // 连接被拒：错误文本里不出现地址
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    drop(l);
+    let url = format!("http://{addr}/hook/very-secret-token");
+    let e = Webhook::new(&url)
+        .unwrap()
+        .send("t", "b", "")
+        .await
+        .unwrap_err();
+    let msg = e.to_string();
+    assert!(
+        !msg.contains("very-secret-token") && !msg.contains(&addr.to_string()),
+        "{msg}"
+    );
+}
+
+#[tokio::test]
+async fn telegram_sends_plain_text_and_reads_ok_flag() {
+    let (url, mut rx) = mock(r#"{"ok":true,"result":{}}"#).await;
+    let tg = Telegram::with_base(&origin(&url), TG_TOKEN, "-100123").unwrap();
+    tg.send("标题", "正文", "忽略").await.unwrap();
+    let req = rx.recv().await.unwrap();
+    assert!(
+        req.starts_with(&format!("POST /bot{TG_TOKEN}/sendMessage ")),
+        "{req}"
+    );
+    let v = json_body(&req);
+    assert_eq!(v["chat_id"], "-100123");
+    assert_eq!(v["text"], "标题\n\n正文");
+    assert!(v.get("parse_mode").is_none(), "纯文本，不解析 Markdown");
+
+    // 超长正文截断到 4000 字符以内
+    let (url, mut rx) = mock(r#"{"ok":true}"#).await;
+    let tg = Telegram::with_base(&origin(&url), TG_TOKEN, "1").unwrap();
+    tg.send("t", &"汉".repeat(5000), "").await.unwrap();
+    let v = json_body(&rx.recv().await.unwrap());
+    assert_eq!(v["text"].as_str().unwrap().chars().count(), 4000);
+}
+
+#[tokio::test]
+async fn telegram_error_is_readable_and_hides_token() {
+    let body: &'static str = Box::leak(
+        format!(r#"{{"ok":false,"error_code":401,"description":"Unauthorized: bot{TG_TOKEN}"}}"#)
+            .into_boxed_str(),
+    );
+    let (url, _rx) = mock_with("401 Unauthorized", "application/json", body).await;
+    let tg = Telegram::with_base(&origin(&url), TG_TOKEN, "1").unwrap();
+    match tg.send("t", "b", "").await {
+        Err(NotifyError::Api { code: 401, message }) => {
+            assert_eq!(message, "Unauthorized: bot***");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        Telegram::new("bad", "1"),
+        Err(NotifyError::Config(_))
+    ));
+    assert!(matches!(
+        Telegram::new(TG_TOKEN, "bad chat"),
+        Err(NotifyError::Config(_))
+    ));
+}
+
+#[tokio::test]
+async fn bark_posts_device_key_to_push() {
+    let (url, mut rx) = mock(r#"{"code":200,"message":"success"}"#).await;
+    let bark = Bark::new(&format!("{}/DevKey123/示例", origin(&url))).unwrap();
+    bark.send("标题", "", "").await.unwrap();
+    let req = rx.recv().await.unwrap();
+    assert!(req.starts_with("POST /push "), "{req}");
+    let v = json_body(&req);
+    assert_eq!(v["device_key"], "DevKey123");
+    assert_eq!(v["title"], "标题");
+    assert_eq!(v["body"], "标题", "正文为空时用标题顶上");
+    assert_eq!(v["group"], "minimon");
+
+    let (url, _rx) = mock_with(
+        "400 Bad Request",
+        "application/json",
+        r#"{"code":400,"message":"failed to get device token: DevKey123"}"#,
+    )
+    .await;
+    let bark = Bark::new(&format!("{}/DevKey123", origin(&url))).unwrap();
+    match bark.send("t", "b", "").await {
+        Err(NotifyError::Api { code: 400, message }) => {
+            assert_eq!(message, "failed to get device token: ***");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn load_targets_collects_configured_channels_only() {
+    let db = Db::open_in_memory().unwrap();
+    assert!(load_targets(&db).unwrap().0.is_empty());
+    // Telegram 只填了一半：不算已配置
+    db.set_setting(KEY_TELEGRAM_TOKEN, TG_TOKEN).unwrap();
+    assert!(load_targets(&db).unwrap().0.is_empty());
+    db.set_setting(KEY_TELEGRAM_CHAT, "42").unwrap();
+    db.set_setting(KEY_WEBHOOK_URL, "https://e.com/h").unwrap();
+    db.set_setting(KEY_BARK_URL, "").unwrap();
+    db.set_sendkey(Some("sctp1tAbc.send")).unwrap();
+    let kinds: Vec<_> = load_targets(&db)
+        .unwrap()
+        .0
+        .iter()
+        .map(Target::kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ChannelKind::ServerChan,
+            ChannelKind::Webhook,
+            ChannelKind::Telegram
+        ]
+    );
+    // Debug 输出不带密钥
+    let dbg = format!("{:?}", load_targets(&db).unwrap().0);
+    assert!(
+        !dbg.contains("AAAA") && !dbg.contains("e.com") && !dbg.contains("sctp1tAbc"),
+        "{dbg}"
+    );
+}
+
+/// 多渠道队列：按渠道决定成败，记录每个渠道被调用的次数。
+fn multi_harness(fail: &'static [ChannelKind]) -> (Harness, Arc<Mutex<Vec<ChannelKind>>>) {
+    let db = Arc::new(Db::open_in_memory().unwrap());
+    db.set_sendkey(Some("sctp1tk")).unwrap();
+    db.set_setting(KEY_WEBHOOK_URL, "https://e.com/h").unwrap();
+    db.set_setting(KEY_BARK_URL, "https://api.day.app/Key1")
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let titles = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (c, t, s) = (calls.clone(), titles.clone(), seen.clone());
+    let make: MakeNotifier = Arc::new(move |target| {
+        s.lock().unwrap().push(target.kind());
+        Ok(Box::new(Counting {
+            calls: c.clone(),
+            titles: t.clone(),
+            ok: !fail.contains(&target.kind()),
+        }) as Box<dyn Notifier>)
+    });
+    let (tx, rx) = watch::channel(false);
+    let (queue, _h) = NotifyQueue::spawn(
+        db.clone(),
+        rx,
+        Duration::from_secs(10),
+        [Duration::from_secs(5), Duration::from_secs(30)],
+        make,
+    );
+    (
+        Harness {
+            db,
+            calls,
+            titles,
+            queue,
+            _tx: tx,
+        },
+        seen,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn queue_sends_to_every_configured_channel() {
+    let (h, seen) = multi_harness(&[]);
+    let a = add_event(&h.db, "A");
+    h.queue.enqueue(vec![a], vec![notice("A", "b")]);
+    assert_eq!(wait_settled(&h.db).await, vec![SendStatus::Ok]);
+    assert_eq!(h.calls.load(Ordering::SeqCst), 3, "三个渠道各发一次");
+    let mut kinds = seen.lock().unwrap().clone();
+    kinds.sort_by_key(|k| k.label());
+    assert_eq!(kinds.len(), 3);
+    assert!(kinds.contains(&ChannelKind::ServerChan));
+    assert!(kinds.contains(&ChannelKind::Webhook));
+    assert!(kinds.contains(&ChannelKind::Bark));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_failing_channel_marks_failed_but_others_still_send() {
+    let (h, _seen) = multi_harness(&[ChannelKind::Webhook]);
+    let a = add_event(&h.db, "A");
+    h.queue.enqueue(vec![a], vec![notice("A", "b")]);
+    assert_eq!(wait_settled(&h.db).await, vec![SendStatus::Failed]);
+    // 成功的两个渠道各 1 次，失败的渠道首发加 2 次重试
+    assert_eq!(h.calls.load(Ordering::SeqCst), 2 + 3);
 }

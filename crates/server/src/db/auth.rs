@@ -196,6 +196,22 @@ impl Db {
         })
     }
 
+    /// 在一个事务里写入多项设置。
+    pub fn set_settings(&self, pairs: &[(&str, &str)]) -> Result<(), DbError> {
+        self.write(|c| {
+            let tx = c.transaction()?;
+            for (k, v) in pairs {
+                tx.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![k, v],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), DbError> {
         self.write(|c| {
             c.execute(

@@ -12,7 +12,8 @@ use crate::auth::{AdminOnly, AppJson};
 use crate::db::now_ms;
 use crate::error::ApiError;
 use crate::notify::{
-    NotifyError, normalize_push_tags, normalize_sendkey, send_test, serverchan_factory,
+    ChannelKind, NotifyError, default_factory, load_targets, normalize_push_tags,
+    normalize_sendkey, send_test,
 };
 use crate::state::AppState;
 use axum::extract::{FromRequestParts, Path, Query, State};
@@ -374,11 +375,21 @@ async fn put_settings(
     Ok(Json(settings_view(&state).await?))
 }
 
-/// 发送一条测试消息并记一条 `test` 事件（成功 / 失败）。
-async fn test_send(_: AdminOnly, State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    let res = send_test(&state.db, &serverchan_factory()).await;
-    let db = state.db.clone();
-    let key = blocking(move || db.sendkey()).await?;
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct TestReq {
+    /// 要测试的渠道；不给时为 Server酱（兼容旧前端）。
+    channel: Option<ChannelKind>,
+}
+
+/// 向指定渠道发送一条测试消息并记一条 `test` 事件（成功 / 失败）。
+async fn test_send(
+    _: AdminOnly,
+    State(state): State<AppState>,
+    AppJson(req): AppJson<TestReq>,
+) -> Result<StatusCode, ApiError> {
+    let kind = req.channel.unwrap_or(ChannelKind::ServerChan);
+    let res = send_test(&state.db, &default_factory(), kind).await;
     let (sent, err) = match res {
         Ok(()) => (SendStatus::Ok, None),
         Err(e) => {
@@ -386,15 +397,29 @@ async fn test_send(_: AdminOnly, State(state): State<AppState>) -> Result<Status
                 NotifyError::Config(m) => m.to_string(),
                 other => other.to_string(),
             };
-            if let Some(k) = key.as_deref().filter(|k| !k.is_empty()) {
-                msg = msg.replace(k, "***");
-                if let Some(n) = normalize_sendkey(k) {
-                    msg = msg.replace(&n, "***");
+            // 兜底：把所有已配置渠道的密钥（含 Server酱 的未规范化旧值）从错误文本里抹掉
+            let db = state.db.clone();
+            let (targets, raw_key) = blocking(move || {
+                Ok((
+                    load_targets(&db).map(|t| t.0).unwrap_or_default(),
+                    db.sendkey()?,
+                ))
+            })
+            .await?;
+            for t in &targets {
+                for k in t.secrets() {
+                    if !k.is_empty() {
+                        msg = msg.replace(k, "***");
+                    }
                 }
+            }
+            if let Some(k) = raw_key.as_deref().filter(|k| !k.is_empty()) {
+                msg = msg.replace(k, "***");
             }
             (SendStatus::Failed, Some(msg))
         }
     };
+    let label = kind.label();
     let ev = NewEvent {
         ts_ms: now_ms(),
         node_id: None,
@@ -402,8 +427,8 @@ async fn test_send(_: AdminOnly, State(state): State<AppState>) -> Result<Status
         kind: EventKind::Test,
         title: "minimon 测试消息".into(),
         body: match &err {
-            None => "测试消息已发送".into(),
-            Some(m) => format!("发送失败：{m}"),
+            None => format!("测试消息已通过 {label} 发送"),
+            Some(m) => format!("{label} 发送失败：{m}"),
         },
         sent,
     };

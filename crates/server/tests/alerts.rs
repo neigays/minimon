@@ -368,6 +368,8 @@ async fn alert_endpoints_require_admin() {
         ("POST", "/api/admin/alert-settings/test", Some("{}")),
         ("GET", "/api/admin/alert-events", None),
         ("GET", "/api/admin/alerts/active", None),
+        ("GET", "/api/admin/notify-channels", None),
+        ("PUT", "/api/admin/notify-channels", Some("{}")),
     ] {
         let (code, _, b) = http(p, m, path, None, body).await;
         assert_eq!(code, 401, "{m} {path}: {b}");
@@ -549,5 +551,184 @@ async fn legacy_key_tail_shows_normalized() {
     db.set_sendkey(Some("sctp1tAbc-9.send")).unwrap();
     let (_, _, b) = http(f.port, "GET", "/api/admin/alert-settings", Some(&c), None).await;
     assert_eq!(json(&b)["sendkey_tail"], "bc-9", "{b}");
+    f.stop().await;
+}
+
+const TG_TOKEN: &str = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+async fn put_channels(port: u16, cookie: &str, body: &str) -> (u16, String) {
+    let (code, _, b) = http(
+        port,
+        "PUT",
+        "/api/admin/notify-channels",
+        Some(cookie),
+        Some(body),
+    )
+    .await;
+    (code, b)
+}
+
+#[tokio::test]
+async fn notify_channels_save_validate_and_never_echo_secrets() {
+    let (f, c) = admin_fixture().await;
+    let (code, _, b) = http(f.port, "GET", "/api/admin/notify-channels", Some(&c), None).await;
+    assert_eq!(code, 200, "{b}");
+    let v = json(&b);
+    assert_eq!(v["webhook_set"], false);
+    assert_eq!(v["telegram_set"], false);
+    assert_eq!(v["bark_set"], false);
+
+    for bad in [
+        r#"{}"#,
+        r#"{"webhook_url":"example.com/x"}"#,
+        r#"{"telegram_token":"nope"}"#,
+        r#"{"telegram_chat":"not a chat"}"#,
+        r#"{"bark_url":"https://api.day.app/"}"#,
+        r#"{"unknown":1}"#,
+    ] {
+        let (code, b) = put_channels(f.port, &c, bad).await;
+        assert!(code == 400 || code == 422, "{bad}: {code} {b}");
+    }
+
+    let body = format!(
+        r#"{{"webhook_url":"https://open.example.cn/hook/SECRETHOOK","telegram_token":"{TG_TOKEN}","telegram_chat":"-100123","bark_url":"https://api.day.app/BarkKey9876/示例"}}"#
+    );
+    let (code, b) = put_channels(f.port, &c, &body).await;
+    assert_eq!(code, 200, "{b}");
+    for secret in ["SECRETHOOK", "AAAAAAAA", "BarkKey9876"] {
+        assert!(!b.contains(secret), "{b}");
+    }
+    let v = json(&b);
+    assert_eq!(v["webhook_set"], true);
+    assert_eq!(v["webhook_host"], "open.example.cn");
+    assert_eq!(v["telegram_set"], true);
+    assert_eq!(v["telegram_token_tail"], "AAAA");
+    assert_eq!(v["telegram_chat"], "-100123");
+    assert_eq!(v["bark_set"], true);
+    assert_eq!(v["bark_host"], "api.day.app");
+    assert_eq!(v["bark_key_tail"], "9876");
+
+    // 只清掉 Telegram 的 token：Telegram 视为未配置，其余不变
+    let (code, b) = put_channels(f.port, &c, r#"{"telegram_token":""}"#).await;
+    assert_eq!(code, 200, "{b}");
+    let v = json(&b);
+    assert_eq!(v["telegram_set"], false);
+    assert_eq!(v["webhook_set"], true);
+    assert_eq!(v["bark_set"], true);
+    f.stop().await;
+}
+
+/// 起一个只回固定响应的本地 HTTP 服务，返回地址与收到的请求。
+async fn hook_server(
+    status: &'static str,
+    resp: &'static str,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = s.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text[..h]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= h + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buf).to_string());
+            let out = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp}",
+                resp.len()
+            );
+            let _ = s.write_all(out.as_bytes()).await;
+        }
+    });
+    (base, rx)
+}
+
+#[tokio::test]
+async fn test_send_per_channel() {
+    let (f, c) = admin_fixture().await;
+    let test = |body: &'static str| {
+        let c = c.clone();
+        let port = f.port;
+        async move {
+            let (code, _, b) = http(
+                port,
+                "POST",
+                "/api/admin/alert-settings/test",
+                Some(&c),
+                Some(body),
+            )
+            .await;
+            (code, b)
+        }
+    };
+    // 未配置的渠道：400，提示里说明缺什么
+    let (code, b) = test(r#"{"channel":"webhook"}"#).await;
+    assert_eq!(code, 400, "{b}");
+    assert!(b.contains("尚未配置 Webhook 地址"), "{b}");
+    let (code, b) = test(r#"{"channel":"pigeon"}"#).await;
+    assert!(code == 400 || code == 422, "{code} {b}");
+
+    // 配好 Webhook：测试消息真的发到了那个地址
+    let (base, mut rx) = hook_server("200 OK", "ok").await;
+    let (code, b) = put_channels(
+        f.port,
+        &c,
+        &format!(r#"{{"webhook_url":"{base}/hook/SECRETHOOK"}}"#),
+    )
+    .await;
+    assert_eq!(code, 200, "{b}");
+    let (code, b) = test(r#"{"channel":"webhook"}"#).await;
+    assert_eq!(code, 204, "{b}");
+    let req = rx.recv().await.unwrap();
+    assert!(req.starts_with("POST /hook/SECRETHOOK "), "{req}");
+    assert!(req.contains("minimon 测试消息"), "{req}");
+
+    // 对方返回错误：400，错误文本和事件记录里都不带出地址里的密钥
+    let (base, _rx) = hook_server("500 Internal Server Error", "boom").await;
+    put_channels(
+        f.port,
+        &c,
+        &format!(r#"{{"webhook_url":"{base}/hook/SECRETHOOK"}}"#),
+    )
+    .await;
+    let (code, b) = test(r#"{"channel":"webhook"}"#).await;
+    assert_eq!(code, 400, "{b}");
+    assert!(b.contains("HTTP 500") && !b.contains("SECRETHOOK"), "{b}");
+    let (_, _, ev) = http(f.port, "GET", "/api/admin/alert-events", Some(&c), None).await;
+    assert!(!ev.contains("SECRETHOOK"), "{ev}");
+    let v = json(&ev);
+    assert_eq!(v.as_array().unwrap().len(), 3, "{ev}");
+    assert!(
+        v[0]["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Webhook 发送失败")
+    );
+    assert!(
+        v[1]["body"]
+            .as_str()
+            .unwrap()
+            .contains("已通过 Webhook 发送")
+    );
     f.stop().await;
 }

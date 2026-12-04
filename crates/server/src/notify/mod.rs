@@ -1,7 +1,8 @@
-//! 通知通道：`Notifier` 抽象、Server酱³ 实现、合并发送队列。
+//! 通知通道：`Notifier` 抽象，Server酱³、Webhook、Telegram、Bark 实现，合并发送队列。
 //!
-//! SendKey 与完整推送 URL 不得出现在日志或错误文本中。
+//! SendKey、Webhook 地址、Bot Token、Bark Key 与完整推送 URL 不得出现在日志或错误文本中。
 
+mod channels;
 mod queue;
 mod serverchan;
 
@@ -11,6 +12,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+pub use channels::{
+    Bark, Telegram, Webhook, normalize_bark_url, normalize_webhook_url, valid_telegram_chat,
+    valid_telegram_token,
+};
 pub use queue::NotifyQueue;
 pub use serverchan::{ServerChan, normalize_sendkey, parse_uid};
 
@@ -76,19 +81,97 @@ fn tags_with(global: &str, present: impl Fn(&str) -> bool) -> String {
     out.join("|")
 }
 
-/// 读出规范化后的 SendKey（兼容旧值带 `.send` 等）与全局推送标签。
-pub(crate) fn load_target(db: &Db) -> Result<Option<(String, String)>, NotifyError> {
-    let key = db
-        .sendkey()
-        .map_err(|_| NotifyError::Http("读取 SendKey 失败".into()))?;
-    let Some(key) = key else {
-        return Ok(None);
+/// 通知渠道种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelKind {
+    ServerChan,
+    Webhook,
+    Telegram,
+    Bark,
+}
+
+impl ChannelKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ChannelKind::ServerChan => "Server酱",
+            ChannelKind::Webhook => "Webhook",
+            ChannelKind::Telegram => "Telegram",
+            ChannelKind::Bark => "Bark",
+        }
+    }
+}
+
+/// 一个已配置的通知渠道（含密钥，不得打印）。
+#[derive(Clone, PartialEq, Eq)]
+pub enum Target {
+    /// 规范化后的 SendKey。
+    ServerChan(String),
+    Webhook(String),
+    Telegram {
+        token: String,
+        chat: String,
+    },
+    Bark(String),
+}
+
+impl Target {
+    pub fn kind(&self) -> ChannelKind {
+        match self {
+            Target::ServerChan(_) => ChannelKind::ServerChan,
+            Target::Webhook(_) => ChannelKind::Webhook,
+            Target::Telegram { .. } => ChannelKind::Telegram,
+            Target::Bark(_) => ChannelKind::Bark,
+        }
+    }
+
+    /// 需要从错误文本里抹掉的密钥。
+    pub fn secrets(&self) -> Vec<&str> {
+        match self {
+            Target::ServerChan(k) | Target::Webhook(k) => vec![k],
+            Target::Telegram { token, .. } => vec![token],
+            Target::Bark(url) => vec![url, url.rsplit('/').next().unwrap_or(url)],
+        }
+    }
+}
+
+// 手写 Debug：不带出密钥。
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Target({})", self.kind().label())
+    }
+}
+
+pub const KEY_WEBHOOK_URL: &str = "notify.webhook_url";
+pub const KEY_TELEGRAM_TOKEN: &str = "notify.telegram_token";
+pub const KEY_TELEGRAM_CHAT: &str = "notify.telegram_chat";
+pub const KEY_BARK_URL: &str = "notify.bark_url";
+
+/// 读出全部已配置的渠道与全局推送标签。Server酱 的旧值（带 `.send` 等）在这里规范化。
+pub(crate) fn load_targets(db: &Db) -> Result<(Vec<Target>, String), NotifyError> {
+    let read = |what: &'static str| NotifyError::Http(format!("读取{what}失败"));
+    let get = |key: &str| -> Result<Option<String>, NotifyError> {
+        Ok(db
+            .get_setting(key)
+            .map_err(|_| read("通知设置"))?
+            .filter(|v| !v.is_empty()))
     };
-    let key = normalize_sendkey(&key).ok_or(NotifyError::Config("SendKey 格式不正确"))?;
-    let tags = db
-        .push_tags()
-        .map_err(|_| NotifyError::Http("读取推送标签失败".into()))?;
-    Ok(Some((key, tags)))
+    let mut out = Vec::new();
+    if let Some(key) = db.sendkey().map_err(|_| read(" SendKey "))? {
+        let key = normalize_sendkey(&key).ok_or(NotifyError::Config("SendKey 格式不正确"))?;
+        out.push(Target::ServerChan(key));
+    }
+    if let Some(url) = get(KEY_WEBHOOK_URL)? {
+        out.push(Target::Webhook(url));
+    }
+    if let (Some(token), Some(chat)) = (get(KEY_TELEGRAM_TOKEN)?, get(KEY_TELEGRAM_CHAT)?) {
+        out.push(Target::Telegram { token, chat });
+    }
+    if let Some(url) = get(KEY_BARK_URL)? {
+        out.push(Target::Bark(url));
+    }
+    let tags = db.push_tags().map_err(|_| read("推送标签"))?;
+    Ok((out, tags))
 }
 
 pub trait Notifier: Send + Sync {
@@ -100,12 +183,20 @@ pub trait Notifier: Send + Sync {
     ) -> BoxFuture<'a, Result<(), NotifyError>>;
 }
 
-/// 由 SendKey 构造 notifier 的工厂。用 `Arc<dyn Fn>` 而非裸 `fn` 指针，
-/// 这样测试可以注入带计数器的 notifier；生产用 [`serverchan_factory`]。
-pub type MakeNotifier = Arc<dyn Fn(&str) -> Result<Box<dyn Notifier>, NotifyError> + Send + Sync>;
+/// 由渠道配置构造 notifier 的工厂。用 `Arc<dyn Fn>` 而非裸 `fn` 指针，
+/// 这样测试可以注入带计数器的 notifier；生产用 [`default_factory`]。
+pub type MakeNotifier =
+    Arc<dyn Fn(&Target) -> Result<Box<dyn Notifier>, NotifyError> + Send + Sync>;
 
-pub fn serverchan_factory() -> MakeNotifier {
-    Arc::new(|key| Ok(Box::new(ServerChan::new(key)?) as Box<dyn Notifier>))
+pub fn default_factory() -> MakeNotifier {
+    Arc::new(|t| {
+        Ok(match t {
+            Target::ServerChan(key) => Box::new(ServerChan::new(key)?) as Box<dyn Notifier>,
+            Target::Webhook(url) => Box::new(Webhook::new(url)?),
+            Target::Telegram { token, chat } => Box::new(Telegram::new(token, chat)?),
+            Target::Bark(url) => Box::new(Bark::new(url)?),
+        })
+    })
 }
 
 const MAX_ITEMS: usize = 20;
@@ -142,14 +233,26 @@ pub fn merge(notices: &[Notice]) -> (String, String) {
     }
 }
 
-/// 直接发送测试消息，不经队列、不写事件。
-pub async fn send_test(db: &Arc<Db>, make: &MakeNotifier) -> Result<(), NotifyError> {
+/// 向指定渠道直接发送测试消息，不经队列、不写事件。
+pub async fn send_test(
+    db: &Arc<Db>,
+    make: &MakeNotifier,
+    kind: ChannelKind,
+) -> Result<(), NotifyError> {
     let d = db.clone();
-    let (key, global) = tokio::task::spawn_blocking(move || load_target(&d))
+    let (targets, global) = tokio::task::spawn_blocking(move || load_targets(&d))
         .await
-        .map_err(|_| NotifyError::Http("内部错误".into()))??
-        .ok_or(NotifyError::Config("尚未配置 SendKey"))?;
-    let notifier = make(&key)?;
+        .map_err(|_| NotifyError::Http("内部错误".into()))??;
+    let target = targets
+        .into_iter()
+        .find(|t| t.kind() == kind)
+        .ok_or(NotifyError::Config(match kind {
+            ChannelKind::ServerChan => "尚未配置 SendKey",
+            ChannelKind::Webhook => "尚未配置 Webhook 地址",
+            ChannelKind::Telegram => "尚未配置 Telegram（需要 Bot Token 和 Chat ID）",
+            ChannelKind::Bark => "尚未配置 Bark 地址",
+        }))?;
+    let notifier = make(&target)?;
     let tags = tags_with(&global, |t| t == tag::TEST);
     notifier
         .send(

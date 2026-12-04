@@ -1,6 +1,6 @@
-//! 合并发送队列：窗口内合并、读 SendKey、失败重试、写回 `sent` 状态。
+//! 合并发送队列：窗口内合并、读渠道配置、各渠道并行发送并各自重试、写回 `sent` 状态。
 
-use super::{MakeNotifier, NotifyError, merge};
+use super::{MakeNotifier, NotifyError, Target, merge};
 use crate::alert::engine::Notice;
 use crate::alert::model::SendStatus;
 use crate::db::Db;
@@ -102,49 +102,89 @@ async fn deliver(
     notices: Vec<Notice>,
 ) {
     let d = db.clone();
-    let target = match tokio::task::spawn_blocking(move || super::load_target(&d)).await {
+    let loaded = match tokio::task::spawn_blocking(move || super::load_targets(&d)).await {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "通知配置无效");
             return mark(db, ids, SendStatus::Failed).await;
         }
         Err(_) => {
-            tracing::error!("读取 SendKey 失败");
+            tracing::error!("读取通知配置失败");
             return mark(db, ids, SendStatus::Failed).await;
         }
     };
-    let Some((key, global)) = target else {
+    let (targets, global) = loaded;
+    if targets.is_empty() {
         return mark(db, ids, SendStatus::Skipped).await;
-    };
+    }
     let tags = super::tags_for(&global, &notices);
-    let status = match send_with_retry(make, &key, &tags, retry, &notices).await {
-        Ok(()) => SendStatus::Ok,
-        Err(e) => {
-            tracing::warn!(error = %e, count = ids.len(), "通知发送失败");
-            SendStatus::Failed
+    let (title, body) = merge(&notices);
+    // 各渠道并行发送、各自重试；本函数被取消（停机）时 JoinSet 随之中止全部任务。
+    let mut set = tokio::task::JoinSet::new();
+    for target in targets {
+        let (make, title, body, tags) = (make.clone(), title.clone(), body.clone(), tags.clone());
+        set.spawn(async move {
+            let kind = target.kind();
+            (
+                kind,
+                send_with_retry(&make, &target, &title, &body, &tags, retry).await,
+            )
+        });
+    }
+    // 任一渠道失败即记为失败：让管理员在历史里看得到。
+    let mut status = SendStatus::Ok;
+    while let Some(done) = set.join_next().await {
+        match done {
+            Ok((_, Ok(()))) => {}
+            Ok((kind, Err(e))) => {
+                tracing::warn!(channel = kind.label(), error = %e, count = ids.len(), "通知发送失败");
+                status = SendStatus::Failed;
+            }
+            Err(_) => {
+                tracing::error!("通知发送任务异常");
+                status = SendStatus::Failed;
+            }
         }
-    };
+    }
     mark(db, ids, status).await;
 }
 
 async fn send_with_retry(
     make: &MakeNotifier,
-    key: &str,
+    target: &Target,
+    title: &str,
+    body: &str,
     tags: &str,
     retry: [Duration; 2],
-    notices: &[Notice],
 ) -> Result<(), NotifyError> {
-    let notifier = make(key)?;
-    let (title, body) = merge(notices);
-    let mut res = notifier.send(&title, &body, tags).await;
+    let notifier = make(target)?;
+    let mut res = notifier.send(title, body, tags).await;
     for wait in retry {
         if res.is_ok() {
             break;
         }
         tokio::time::sleep(wait).await;
-        res = notifier.send(&title, &body, tags).await;
+        res = notifier.send(title, body, tags).await;
     }
-    res
+    // 兜底：错误文本里不留密钥
+    res.map_err(|e| match e {
+        NotifyError::Http(m) => NotifyError::Http(scrub(target, m)),
+        NotifyError::Response(m) => NotifyError::Response(scrub(target, m)),
+        NotifyError::Api { code, message } => NotifyError::Api {
+            code,
+            message: scrub(target, message),
+        },
+        other => other,
+    })
+}
+
+fn scrub(target: &Target, mut msg: String) -> String {
+    for k in target.secrets() {
+        if !k.is_empty() {
+            msg = msg.replace(k, "***");
+        }
+    }
+    msg
 }
 
 async fn mark(db: &Arc<Db>, ids: Vec<i64>, status: SendStatus) {

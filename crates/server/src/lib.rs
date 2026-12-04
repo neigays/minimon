@@ -5,6 +5,7 @@ mod auth;
 mod auth_api;
 pub mod backup;
 mod backup_api;
+mod channel_api;
 pub mod clock;
 pub mod config;
 pub mod db;
@@ -57,6 +58,7 @@ pub fn router(state: AppState) -> Router {
         .merge(probe_api::routes())
         .merge(alert_api::routes())
         .merge(backup_api::routes())
+        .merge(channel_api::routes())
         .merge(traffic::routes())
         .fallback(web::fallback)
         .layer(axum::middleware::from_fn(auth::require_json))
@@ -122,7 +124,7 @@ pub async fn serve_on(
         state.shutdown_rx(),
         alert::runtime::NOTIFY_WINDOW,
         alert::runtime::NOTIFY_RETRY,
-        notify::serverchan_factory(),
+        notify::default_factory(),
     );
     let tick = Duration::from_millis(state.cfg.alert_tick_ms.max(MIN_ALERT_TICK_MS));
     let alerts = alert::runtime::spawn(state.clone(), queue, state.shutdown_rx(), tick);
