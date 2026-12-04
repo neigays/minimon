@@ -58,6 +58,6 @@ const view = computed(() => (data.value && data.value.periods.length ? periodBar
 .bar.cur { opacity: 0.55; }
 .bar.over { background: var(--bad); }
 .quota { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--warn); }
-.lab { font-size: 11px; color: var(--muted); display: grid; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.lab { font-size: 11px; color: var(--muted); display: grid; align-content: start; line-height: 1.3; min-height: 2.6em; font-variant-numeric: tabular-nums; }
 .now { color: var(--fg); }
 </style>
