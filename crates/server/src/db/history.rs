@@ -77,6 +77,24 @@ pub struct History {
 }
 
 impl Db {
+    /// 节点在 `[start_ms, end_ms)` 内各 15 分钟桶的 `(桶起点, 样本数)`，按时间升序（在线率用）。
+    pub fn bucket_samples_15m(
+        &self,
+        node_id: i64,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<(i64, i64)>, DbError> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT ts_ms, samples FROM metrics_15m \
+                 WHERE node_id = ?1 AND ts_ms >= ?2 AND ts_ms < ?3 ORDER BY ts_ms",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![node_id, start_ms, end_ms], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
     /// 取 `[now - span, now]` 内的点，按 ts 升序；不补点。
     /// 聚合粒度下整数列的平均值四舍五入为整数。
     pub fn history(&self, node_id: i64, range: Range, now_ms: i64) -> Result<History, DbError> {

@@ -23,6 +23,7 @@ pub mod signal;
 pub mod state;
 mod tags;
 pub mod traffic;
+pub mod uptime;
 mod views;
 mod web;
 mod ws_agent;
@@ -50,6 +51,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/live", get(live::ws))
         .route("/api/nodes/{id}/history", get(history::get))
         .route("/api/nodes/{id}/probes", get(probe_history::get))
+        .route("/api/nodes/{id}/uptime", get(uptime::get))
         .merge(auth_api::routes())
         .merge(admin::routes())
         .merge(probe_api::routes())

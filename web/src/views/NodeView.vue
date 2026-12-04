@@ -10,6 +10,7 @@ import { buildProbeCharts, fetchProbeHistory, type ProbeHistory } from '../probe
 import TagList from '../components/TagList.vue'
 import Flag from '../components/Flag.vue'
 import TrafficHistory from '../components/TrafficHistory.vue'
+import UptimeBar from '../components/UptimeBar.vue'
 import { useAuth } from '../auth'
 
 const route = useRoute()
@@ -115,6 +116,8 @@ const status = computed(() => (node.value ? statusOf(node.value, connected.value
         <TagList v-if="node.tags?.length" :tags="node.tags" />
       </div>
       <p v-else-if="!loaded" class="muted">加载中…</p>
+
+      <UptimeBar v-if="node" :node-id="id" />
 
       <div class="toolbar">
         <div class="seg" role="group" aria-label="时间范围">

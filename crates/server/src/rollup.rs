@@ -23,6 +23,7 @@ pub(crate) fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) -> Joi
     let probe_raw_ms = i64::from(cfg.retention_probe_raw_hours) * HOUR_MS;
     let probe_5m_ms = i64::from(cfg.retention_probe_5m_days) * DAY_MS;
     tokio::spawn(async move {
+        let mut round_no: u32 = 0;
         loop {
             if *shutdown.borrow() {
                 return;
@@ -76,6 +77,14 @@ pub(crate) fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) -> Joi
                 _ = state.recompute_traffic(None) => {}
                 _ = shutdown.wait_for(|v| *v) => return,
             }
+            // 在线率：启动后第一轮算一次，此后每隔几轮重算。
+            if round_no.is_multiple_of(crate::uptime::REFRESH_EVERY) {
+                tokio::select! {
+                    _ = state.recompute_uptime() => {}
+                    _ = shutdown.wait_for(|v| *v) => return,
+                }
+            }
+            round_no = round_no.wrapping_add(1);
             tokio::select! {
                 _ = state.archive_traffic() => {}
                 _ = shutdown.wait_for(|v| *v) => return,

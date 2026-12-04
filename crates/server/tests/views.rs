@@ -16,6 +16,7 @@ type Ws =
 
 const PUBLIC_KEYS: &[&str] = &[
     "id",
+    "uptime_30d",
     "name",
     "tags",
     "online",
@@ -535,4 +536,46 @@ async fn clock_skew_shown_to_admin_only() {
     // 断开后不再显示偏差
     drop(slow);
     wait_nodes(f.port, Some(&cookie), |v| v[0]["clock_skew_secs"].is_null()).await;
+}
+
+#[tokio::test]
+async fn uptime_is_public_except_hidden_nodes() {
+    let (dir, ids) = seed(2, true);
+    // 可见节点 n1：今天往前 8 个完整的 15 分钟桶里有 6 个有数据
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+        conn.execute("UPDATE nodes SET created_ms = 0", []).unwrap();
+        let last = now_ms() / 900_000 * 900_000 - 2 * 900_000;
+        for i in 0..8 {
+            if i == 3 || i == 4 {
+                continue;
+            }
+            conn.execute(
+                "INSERT INTO metrics_15m (node_id, ts_ms, samples) VALUES (?1, ?2, 300)",
+                rusqlite::params![ids[1].0, last - i * 900_000],
+            )
+            .unwrap();
+        }
+    }
+    let f = boot(dir).await;
+    let url = |id: i64| format!("/api/nodes/{id}/uptime");
+    // rollup 任务启动后第一轮就会算出在线率
+    let v = wait_nodes(f.port, None, |v| v[0]["uptime_30d"].is_number()).await;
+    let pct = v[0]["uptime_30d"].as_f64().unwrap();
+    assert!(pct > 0.0 && pct < 5.0, "30 天里只有一个半小时在线：{pct}");
+    let (code, _, b) = common::http(f.port, "GET", &url(ids[1].0), None, None).await;
+    assert_eq!(code, 200, "{b}");
+    let u: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(u["days"].as_array().unwrap().len(), 30);
+    assert_eq!(u["pct"].as_f64(), Some(pct));
+    assert!(u["days"][0]["pct"].as_f64() == Some(0.0));
+    // 隐藏节点：访客 404，管理员可见
+    let (code, _, _) = common::http(f.port, "GET", &url(ids[0].0), None, None).await;
+    assert_eq!(code, 404);
+    let c = login(f.port).await;
+    let (code, _, _) = common::http(f.port, "GET", &url(ids[0].0), Some(&c), None).await;
+    assert_eq!(code, 200);
+    let (code, _, _) = common::http(f.port, "GET", "/api/nodes/abc/uptime", None, None).await;
+    assert_eq!(code, 404);
+    f.stop().await;
 }

@@ -39,6 +39,8 @@ pub struct AppState {
     /// 每节点本期流量用量缓存（仅管理员视图使用）。
     traffic: Arc<RwLock<HashMap<i64, crate::traffic::TrafficUsage>>>,
     traffic_lock: Arc<tokio::sync::Mutex<()>>,
+    /// 每节点最近 30 天在线率（由 rollup 任务定期重算）。
+    uptime: Arc<RwLock<HashMap<i64, Arc<crate::uptime::Uptime>>>>,
     /// 探测任务缓存（增删改后重载）。
     pub(crate) probe: Arc<crate::probe::ProbeCache>,
     pub(crate) ingest: IngestHandle,
@@ -105,6 +107,7 @@ impl AppState {
             timezone: Arc::new(RwLock::new(timezone)),
             traffic: Arc::default(),
             traffic_lock: Arc::default(),
+            uptime: Arc::default(),
             probe: Arc::new(crate::probe::ProbeCache::with(probe_tasks)),
             ingest,
             cfg: Arc::new(cfg),
@@ -171,6 +174,10 @@ impl AppState {
 
     pub(crate) fn traffic_cache(&self) -> &RwLock<HashMap<i64, crate::traffic::TrafficUsage>> {
         &self.traffic
+    }
+
+    pub(crate) fn uptime_cache(&self) -> &RwLock<HashMap<i64, Arc<crate::uptime::Uptime>>> {
+        &self.uptime
     }
 
     pub(crate) fn traffic_lock(&self) -> &tokio::sync::Mutex<()> {

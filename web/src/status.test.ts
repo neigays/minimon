@@ -31,11 +31,26 @@ test('offlineFor', () => {
   expect(offlineFor(0, 20e3)).toBe('不到 1 分钟')
 })
 
-import { skewText } from './status'
+import { skewText, uptimeLevel, uptimeText } from './status'
 test('clock skew text', () => {
   expect(skewText(-229)).toBe('时钟慢 3 分 49 秒')
   expect(skewText(45)).toBe('时钟快 45 秒')
   expect(skewText(120)).toBe('时钟快 2 分')
   expect(skewText(-7500)).toBe('时钟慢 2 小时 5 分')
   expect(skewText(-90000)).toBe('时钟慢 1 天 1 小时')
+})
+
+test('uptimeText / uptimeLevel', () => {
+  expect(uptimeText(100)).toBe('100%')
+  expect(uptimeText(99.996)).toBe('100%')
+  expect(uptimeText(99.87)).toBe('99.87%')
+  expect(uptimeText(99.5)).toBe('99.5%')
+  expect(uptimeText(0)).toBe('0%')
+  expect(uptimeLevel(100)).toBe('ok')
+  expect(uptimeLevel(99.5)).toBe('ok')
+  expect(uptimeLevel(99.49)).toBe('warn')
+  expect(uptimeLevel(95)).toBe('warn')
+  expect(uptimeLevel(94.99)).toBe('bad')
+  expect(uptimeLevel(null)).toBe('none')
+  expect(uptimeLevel(undefined)).toBe('none')
 })

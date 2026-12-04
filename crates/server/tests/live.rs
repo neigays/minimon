@@ -306,6 +306,7 @@ async fn public_output_key_allowlist() {
         "cpu_model",
         "cpu_cores",
         "virtualization",
+        "uptime_30d",
         "mem_total",
         "swap_total",
         "disk_total",

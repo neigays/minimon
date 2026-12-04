@@ -42,6 +42,8 @@ export interface PublicNode {
   swap_total: number | null
   disk_total: number | null
   last_seen_ms: number | null
+  /** 最近 30 天在线百分比；尚无数据为 null。 */
+  uptime_30d?: number | null
   /** 最后已知上报：离线时保留，从未上报过为 null。 */
   latest: Report | null
   probes: ProbeSummary[]

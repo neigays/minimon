@@ -4,7 +4,7 @@ import { useAuth } from '../auth'
 import { formatRate, formatShort, formatUptime } from '../format'
 import type { PublicNode } from '../live'
 import { expireLevel, expireText, formatDecBytes, quotaPct, trafficBar } from '../traffic'
-import { level, offlineFor, statusOf, usagePct } from '../status'
+import { level, offlineFor, statusOf, uptimeLevel, uptimeText, usagePct } from '../status'
 import Meter from './Meter.vue'
 import ProbeRow from './ProbeRow.vue'
 import StatusPill from './StatusPill.vue'
@@ -63,7 +63,8 @@ const offlineText = computed(() => {
         <span>↓ <b class="num">{{ formatRate(r.net_rx_rate) }}</b></span>
         <span>↑ <b class="num">{{ formatRate(r.net_tx_rate) }}</b></span>
         <span>负载 <b class="num">{{ r.load1.toFixed(2) }}</b></span>
-        <span>在线 <b>{{ formatUptime(r.uptime_secs) }}</b></span>
+        <span title="系统已运行时间">运行 <b>{{ formatUptime(r.uptime_secs) }}</b></span>
+        <span v-if="node.uptime_30d != null" title="最近 30 天在线率">在线率 <b class="num" :class="'up-' + uptimeLevel(node.uptime_30d)">{{ uptimeText(node.uptime_30d) }}</b></span>
       </div>
     </template>
     <div v-else-if="mode === 'waiting'" class="foot">
@@ -86,6 +87,8 @@ const offlineText = computed(() => {
 .never { font-size: 12px; color: var(--muted); }
 .foot { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 9px; }
 .foot b { color: var(--fg-2); font-weight: 500; }
+.foot b.up-warn { color: var(--warn); }
+.foot b.up-bad { color: var(--bad); }
 .foot .one { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .adm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--muted); }
 .adm .tl, .exp { white-space: nowrap; }

@@ -46,3 +46,17 @@ export function skewText(secs: number): string {
   }
   return `时钟${secs < 0 ? '慢' : '快'} ${parts.join(' ')}`
 }
+
+/** 在线率文本：四舍五入到两位小数后为 100 才显示「100%」，否则保留两位小数（去掉末尾的 0）。 */
+export function uptimeText(pct: number): string {
+  const v = Math.max(0, Math.min(100, pct))
+  const r = Math.round(v * 100) / 100
+  return `${r}%`
+}
+
+/** 在线率分级：≥99.5 正常，≥95 提醒，其余为差；无数据为 none。 */
+export function uptimeLevel(pct: number | null | undefined): 'ok' | 'warn' | 'bad' | 'none' {
+  if (pct === null || pct === undefined) return 'none'
+  if (pct >= 99.5) return 'ok'
+  return pct >= 95 ? 'warn' : 'bad'
+}

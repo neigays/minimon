@@ -28,6 +28,8 @@ pub struct PublicNode {
     pub swap_total: Option<u64>,
     pub disk_total: Option<u64>,
     pub last_seen_ms: Option<i64>,
+    /// 最近 30 天在线百分比；尚未算出或没有可统计的时段为 None。
+    pub uptime_30d: Option<f64>,
     pub latest: Option<Report>,
     pub probes: Vec<CardProbe>,
 }
@@ -135,6 +137,7 @@ fn base(state: &AppState, n: &crate::db::Node, snap: &Snapshot) -> (PublicNode, 
         swap_total: info.as_ref().map(|h| h.swap_total),
         disk_total: info.as_ref().map(|h| h.disk_total),
         last_seen_ms,
+        uptime_30d: state.uptime(n.id).and_then(|u| u.pct),
         latest,
         probes: state.latest_probe(n.id),
     };
