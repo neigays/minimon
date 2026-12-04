@@ -174,6 +174,24 @@ function copy() {
     copyMsg.value = '复制失败，请手动选择'
   }
 }
+// 一键复制升级命令：取 token 后直接写剪贴板；浏览器不允许（如 Safari 的异步写入限制）时退回打开安装命令面板。
+const upCopied = ref<number | null>(null)
+let upTimer: ReturnType<typeof setTimeout> | undefined
+async function copyUpgrade(n: AdminNode) {
+  const title = `升级节点「${n.name}」：在该机器上重新执行安装命令`
+  try {
+    const r = await api<{ token: string | null }>('GET', `/api/admin/nodes/${n.id}/token`)
+    if (!r.token) return void (await openInstall(n, title))
+    const m = loadMirror()
+    await navigator.clipboard.writeText(installCommand(httpBase(publicUrl, location), wsBase(publicUrl, location), r.token, m))
+    upCopied.value = n.id
+    clearTimeout(upTimer)
+    upTimer = setTimeout(() => (upCopied.value = null), 2500)
+  } catch {
+    await openInstall(n, title)
+  }
+}
+onBeforeUnmount(() => clearTimeout(upTimer))
 function resetToken(n: AdminNode) {
   void run(async () => {
     const r = await api<{ token: string }>('POST', `/api/admin/nodes/${n.id}/token`)
@@ -300,7 +318,7 @@ async function submitForm() {
             <td class="reg"><template v-if="n.region"><Flag :code="n.region" /> {{ n.region }}</template><template v-else>—</template></td>
             <td class="st">
               <StatusPill :status="statusOf(n, connected)" />
-              <div v-if="n.agent_version" class="hint" :class="{ warn: n.agent_outdated }" :title="n.agent_outdated ? 'agent 版本低于 server，重新执行安装命令即可升级' : undefined">v{{ n.agent_version }}<template v-if="n.agent_outdated"> · 可升级</template></div>
+              <div v-if="n.agent_version" class="hint" :class="{ warn: n.agent_outdated }">v{{ n.agent_version }}<template v-if="n.agent_outdated"> · <button type="button" class="up" title="agent 版本低于 server。点击复制安装命令，在该机器上执行即可升级" @click="copyUpgrade(n)">{{ upCopied === n.id ? '已复制升级命令' : '可升级' }}</button></template></div>
               <div v-if="n.clock_skew_secs != null" class="hint warn" title="该节点的系统时间与 server 不一致；数据已按 server 时间记录，建议在节点上开启时间同步（如 chrony）">{{ skewText(n.clock_skew_secs) }}</div>
             </td>
             <td class="num ip">
@@ -380,6 +398,9 @@ async function submitForm() {
 td.ip .v6 { font-size: 11px; color: var(--muted); }
 td.st .hint { font-size: 11px; color: var(--muted); margin-top: 3px; white-space: nowrap; }
 td.st .hint.warn { color: var(--warn); }
+td.st .up { all: unset; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+td.st .up:hover { text-decoration-style: solid; }
+td.st .up:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .more { position: relative; display: inline-block; }
 .more .menu { z-index: 20; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px; display: grid; gap: 2px; min-width: 140px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
 .more .menu .act { text-align: left; }
